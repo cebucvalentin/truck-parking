@@ -1,0 +1,214 @@
+@page "/admin"
+@rendermode InteractiveServer
+@inject ParkingApiClient Api
+
+<PageTitle>Parking — Admin</PageTitle>
+
+<h1>Spot administration</h1>
+
+@if (!_authenticated)
+{
+    <p class="hint">Enter the admin password to manage spots.</p>
+    <div class="entry-form">
+        <input type="password" @bind="_passwordInput" @bind:event="oninput" @onkeydown="OnPasswordKeyDown"
+               placeholder="Admin password" disabled="@_busy" />
+        <button class="btn" @onclick="Authenticate" disabled="@(_busy || string.IsNullOrEmpty(_passwordInput))">Unlock</button>
+    </div>
+
+    @if (_message is not null)
+    {
+        <div class="alert @(_isError ? "error" : "success")">@_message</div>
+    }
+}
+else
+{
+    <p class="hint">Add, remove, or restore parking spots. Spot numbers are permanent and are never reused.</p>
+
+    <div class="entry-form">
+        <button class="btn enter" @onclick="AddSpotAsync" disabled="@_busy">Add spot</button>
+    </div>
+
+    <p class="hint">Relocate a parked truck to a different free, active spot.</p>
+
+    <div class="entry-form">
+        <input type="number" @bind="_relocateSource" placeholder="Source spot" disabled="@_busy" />
+        <input type="number" @bind="_relocateDestination" placeholder="Destination spot" disabled="@_busy" />
+        <button class="btn enter" @onclick="RelocateAsync" disabled="@(_busy || _relocateSource is null || _relocateDestination is null)">Relocate</button>
+    </div>
+
+    @if (_message is not null)
+    {
+        <div class="alert @(_isError ? "error" : "success")">@_message</div>
+    }
+
+    @if (_loadError is not null)
+    {
+        <div class="alert error">@_loadError</div>
+    }
+    else if (_spots is null)
+    {
+        <p>Loading spots…</p>
+    }
+    else
+    {
+        <div class="table-scroll">
+            <table class="history-table">
+                <thead>
+                    <tr>
+                        <th>Spot</th>
+                        <th>Status</th>
+                        <th>Plate</th>
+                        <th></th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var spot in _spots)
+                    {
+                        <tr>
+                            <td>S@(spot.Number)</td>
+                            <td>
+                                @if (!spot.IsActive)
+                                {
+                                    <span class="badge badge-left">Removed</span>
+                                }
+                                else if (spot.IsOccupied)
+                                {
+                                    <span class="badge badge-inside">Occupied</span>
+                                }
+                                else
+                                {
+                                    <span class="badge badge-left">Free</span>
+                                }
+                            </td>
+                            <td class="plate">@spot.Plate</td>
+                            <td>
+                                @if (spot.IsActive && !spot.IsOccupied)
+                                {
+                                    <button class="btn exit" @onclick="() => RemoveSpotAsync(spot.Number)" disabled="@_busy">Remove</button>
+                                }
+                                else if (spot.IsActive && spot.IsOccupied)
+                                {
+                                    <span class="hint">Occupied — cannot remove</span>
+                                }
+                                else
+                                {
+                                    <button class="btn enter" @onclick="() => RestoreSpotAsync(spot.Number)" disabled="@_busy">Restore</button>
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+}
+
+@code {
+    private bool _authenticated;
+    private string _passwordInput = "";
+    private string _adminPassword = "";
+    private bool _busy;
+    private string? _message;
+    private bool _isError;
+    private string? _loadError;
+    private List<AdminSpotDTO>? _spots;
+    private int? _relocateSource;
+    private int? _relocateDestination;
+
+    private Task OnPasswordKeyDown(KeyboardEventArgs e) =>
+        e.Key == "Enter" ? Authenticate() : Task.CompletedTask;
+
+    private async Task Authenticate()
+    {
+        _busy = true;
+        _message = null;
+
+        // No login endpoint exists — the password is only actually checked by
+        // the API on the first write action. A wrong password surfaces there
+        // and drops the user back to this prompt (see ApplyResult).
+        _adminPassword = _passwordInput;
+        _authenticated = true;
+        _busy = false;
+
+        await LoadSpotsAsync();
+    }
+
+    private async Task LoadSpotsAsync()
+    {
+        var result = await Api.GetSpotsAsync();
+        if (result.Success)
+        {
+            _spots = result.Value;
+            _loadError = null;
+        }
+        else
+        {
+            _loadError = result.Error;
+        }
+    }
+
+    private async Task AddSpotAsync()
+    {
+        _busy = true;
+        var result = await Api.AddSpotAsync(_adminPassword);
+        ApplyResult(result.Success, result.Success
+            ? $"✔ Spot S{result.Value!.Number} added."
+            : result.Error);
+        if (result.Success) await LoadSpotsAsync();
+        _busy = false;
+    }
+
+    private async Task RelocateAsync()
+    {
+        if (_relocateSource is not { } source || _relocateDestination is not { } destination) return;
+
+        _busy = true;
+        var result = await Api.RelocateAsync(source, destination, _adminPassword);
+        ApplyResult(result.Success, result.Success
+            ? $"✔ {result.Value!.Plate} moved from S{result.Value.PreviousSpotNumber} to S{result.Value.SpotNumber}."
+            : result.Error);
+        if (result.Success)
+        {
+            _relocateSource = null;
+            _relocateDestination = null;
+            await LoadSpotsAsync();
+        }
+        _busy = false;
+    }
+
+    private async Task RemoveSpotAsync(int number)
+    {
+        _busy = true;
+        var result = await Api.RemoveSpotAsync(number, _adminPassword);
+        ApplyResult(result.Success, result.Success
+            ? $"✔ Spot S{number} removed."
+            : result.Error);
+        if (result.Success) await LoadSpotsAsync();
+        _busy = false;
+    }
+
+    private async Task RestoreSpotAsync(int number)
+    {
+        _busy = true;
+        var result = await Api.RestoreSpotAsync(number, _adminPassword);
+        ApplyResult(result.Success, result.Success
+            ? $"✔ Spot S{number} restored."
+            : result.Error);
+        if (result.Success) await LoadSpotsAsync();
+        _busy = false;
+    }
+
+    private void ApplyResult(bool success, string? message)
+    {
+        _isError = !success;
+        _message = message;
+
+        // A 401 from any action means the password was wrong; drop back to
+        // the prompt rather than let the user keep hitting a locked API.
+        if (!success && message is not null && message.Contains("Invalid or missing admin password"))
+        {
+            _authenticated = false;
+            _passwordInput = "";
+        }
+    }
+}

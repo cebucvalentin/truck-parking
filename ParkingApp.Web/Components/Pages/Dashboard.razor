@@ -1,0 +1,77 @@
+@page "/"
+@rendermode InteractiveServer
+@implements IDisposable
+@inject ParkingApiClient Api
+@inject LotNotifier Notifier
+
+<PageTitle>Parking — Dashboard</PageTitle>
+
+@if (_error is not null)
+{
+    <div class="alert error">@_error</div>
+}
+else if (_lot is null)
+{
+    <p>Loading lot state…</p>
+}
+else
+{
+    <div class="tiles">
+        <div class="tile">
+            <span class="tile-value">@_lot.TotalSpots</span>
+            <span class="tile-label">Total spots</span>
+        </div>
+        <div class="tile occupied">
+            <span class="tile-value">@_lot.OccupiedSpots</span>
+            <span class="tile-label">Occupied</span>
+        </div>
+        <div class="tile free">
+            <span class="tile-value">@_lot.FreeSpots</span>
+            <span class="tile-label">Free</span>
+        </div>
+    </div>
+
+    <LotMap Lot="_lot" Mode="LotMap.LotMapMode.View" />
+}
+
+@code {
+    private LotStateDTO? _lot;
+    private string? _error;
+    private Timer? _fallbackTimer;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Notifier.Changed += OnLotChanged;
+        // Safety net: refresh periodically even if the hub connection drops,
+        // and keep the "so far" durations ticking.
+        _fallbackTimer = new Timer(_ => OnLotChanged(), null,
+            TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30));
+        await LoadAsync();
+    }
+
+    private void OnLotChanged() =>
+        _ = InvokeAsync(async () =>
+        {
+            await LoadAsync();
+            StateHasChanged();
+        });
+
+    private async Task LoadAsync()
+    {
+        try
+        {
+            _lot = await Api.GetLotAsync();
+            _error = null;
+        }
+        catch (Exception)
+        {
+            _error = "Cannot reach the parking API. Is the backend running on port 5001?";
+        }
+    }
+
+    public void Dispose()
+    {
+        Notifier.Changed -= OnLotChanged;
+        _fallbackTimer?.Dispose();
+    }
+}

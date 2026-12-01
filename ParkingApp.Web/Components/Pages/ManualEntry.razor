@@ -1,0 +1,135 @@
+@page "/entry"
+@rendermode InteractiveServer
+@implements IDisposable
+@inject ParkingApiClient Api
+@inject LotNotifier Notifier
+
+<PageTitle>Parking — Manual entry</PageTitle>
+
+<h1>Manual entry</h1>
+<p class="hint">Fallback for when the camera is down — registers the same events the sensor would.</p>
+
+<div class="entry-form">
+    <input @bind="_plate" @bind:event="oninput" @onkeydown="OnKeyDown"
+           placeholder="Plate number, e.g. B 123 XYZ" disabled="@_busy" />
+    <select @bind="_country" disabled="@_busy">
+        @foreach (var option in Countries)
+        {
+            <option value="@option">@option</option>
+        }
+    </select>
+    <button class="btn enter" @onclick="EnterAsync" disabled="@(_busy || string.IsNullOrWhiteSpace(_plate))">Truck entered</button>
+    <button class="btn exit" @onclick="ExitAsync" disabled="@(_busy || string.IsNullOrWhiteSpace(_plate))">Truck left</button>
+</div>
+
+@if (_message is not null)
+{
+    <div class="alert @(_isError ? "error" : "success")">@_message</div>
+}
+
+<p class="hint">
+    Optionally tap a free spot below to choose it — otherwise the lowest free spot is assigned automatically.
+    @if (_selectedSpot is { } selected)
+    {
+        <text> Spot <strong>S@selected</strong> selected. </text>
+        <button class="btn-link" @onclick="ClearSelection">Clear</button>
+    }
+</p>
+
+@if (_lot is not null)
+{
+    <LotMap Lot="_lot" Mode="LotMap.LotMapMode.Select" SelectedSpot="_selectedSpot" OnSpotSelected="OnSpotSelected" />
+}
+
+@code {
+    private static readonly string[] Countries =
+        ["România", "Spania", "Germania", "Italia", "Bulgaria", "Turcia", "Republica Moldova"];
+
+    private string _plate = "";
+    private string _country = Countries[0];
+    private string? _message;
+    private bool _isError;
+    private bool _busy;
+    private LotStateDTO? _lot;
+    private int? _selectedSpot;
+
+    private Task OnKeyDown(KeyboardEventArgs e) =>
+        e.Key == "Enter" ? EnterAsync() : Task.CompletedTask;
+
+    private void OnSpotSelected(int spotNumber) => _selectedSpot = spotNumber;
+
+    private void ClearSelection() => _selectedSpot = null;
+
+    private async Task EnterAsync()
+    {
+        _busy = true;
+        var result = await Api.EnterAsync(_plate, _country, _selectedSpot);
+        _isError = !result.Success;
+        _message = result.Success
+            ? BuildEntryMessage(result.Value!)
+            : result.Error;
+        if (result.Success)
+        {
+            _plate = "";
+            _selectedSpot = null;
+        }
+        await LoadLotAsync();
+        _busy = false;
+    }
+
+    private static string BuildEntryMessage(EntryResultDTO entry)
+    {
+        var assigned = $"✔ {entry.Plate} assigned to spot S{entry.SpotNumber} at {TimeFormat.LocalShort(entry.EntryTimeUtc)}.";
+        return entry.RequestedSpotNumber is { } requested
+            ? $"{assigned} Spot S{requested} was unavailable ({entry.ReassignmentReason}) — reassigned to S{entry.SpotNumber} instead."
+            : assigned;
+    }
+
+    private async Task ExitAsync()
+    {
+        _busy = true;
+        var result = await Api.ExitAsync(_plate);
+        _isError = !result.Success;
+        _message = result.Success
+            ? $"✔ {result.Value!.Plate} left spot S{result.Value.SpotNumber} — stayed {TimeFormat.Duration(result.Value.Duration)}."
+            : result.Error;
+        if (result.Success) _plate = "";
+        await LoadLotAsync();
+        _busy = false;
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        Notifier.Changed += OnLotChanged;
+        await LoadLotAsync();
+    }
+
+    private void OnLotChanged() =>
+        _ = InvokeAsync(async () =>
+        {
+            await LoadLotAsync();
+            StateHasChanged();
+        });
+
+    private async Task LoadLotAsync()
+    {
+        try
+        {
+            _lot = await Api.GetLotAsync();
+            // A spot picked earlier may no longer be free; drop a stale selection.
+            if (_selectedSpot is { } selected && _lot!.Spots.FirstOrDefault(s => s.Number == selected) is not { IsOccupied: false })
+            {
+                _selectedSpot = null;
+            }
+        }
+        catch (Exception)
+        {
+            // Lot map is a convenience on this page; plate-only entry still works without it.
+        }
+    }
+
+    public void Dispose()
+    {
+        Notifier.Changed -= OnLotChanged;
+    }
+}

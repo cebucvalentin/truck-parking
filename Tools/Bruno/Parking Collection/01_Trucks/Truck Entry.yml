@@ -1,0 +1,41 @@
+info:
+  name: Truck Entry
+  type: http
+  seq: 1
+
+http:
+  method: POST
+  url: "{{parkingApiUrl}}/Trucks/entry"
+  headers:
+    - name: Content-Type
+      value: application/json
+  body:
+    type: json
+    data: |-
+      {
+        "plate": "{{plate}}"
+      }
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: after-response
+      code: |-
+        test("Status code is 200 (or 409 when full/duplicate)", function () {
+            expect([200, 409]).to.include(res.getStatus());
+        });
+
+        var jsonData = res.getBody();
+        if (res.getStatus() === 200 && jsonData.data) {
+            console.log("✅ " + jsonData.data.plate + " assigned to spot " + jsonData.data.spotNumber);
+        } else if (res.getStatus() === 409) {
+            console.log("⚠️ " + jsonData.message);
+        }
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: Registers a truck entering the lot; the backend auto-assigns the lowest free spot. This is the exact request the plate-recognition camera will send. 409 = lot full or plate already inside.

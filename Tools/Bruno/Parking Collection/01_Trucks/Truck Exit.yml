@@ -1,0 +1,41 @@
+info:
+  name: Truck Exit
+  type: http
+  seq: 2
+
+http:
+  method: POST
+  url: "{{parkingApiUrl}}/Trucks/exit"
+  headers:
+    - name: Content-Type
+      value: application/json
+  body:
+    type: json
+    data: |-
+      {
+        "plate": "{{plate}}"
+      }
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: after-response
+      code: |-
+        test("Status code is 200 (or 404 when not inside)", function () {
+            expect([200, 404]).to.include(res.getStatus());
+        });
+
+        var jsonData = res.getBody();
+        if (res.getStatus() === 200 && jsonData.data) {
+            console.log("✅ " + jsonData.data.plate + " left spot " + jsonData.data.spotNumber + " after " + jsonData.data.duration);
+        } else if (res.getStatus() === 404) {
+            console.log("⚠️ " + jsonData.message);
+        }
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: Registers a truck leaving the lot; closes the open session for the plate and returns the total stay duration. 404 = no open session for this plate.

@@ -1,0 +1,25 @@
+info:
+  name: Get History
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{parkingApiUrl}}/History?offset=0&postsPerPage=25"
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: after-response
+      code: |-
+        test("Status code is 200", function () {
+            expect(res.getStatus()).to.equal(200);
+        });
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: Returns a page of parking sessions — trucks still inside first (exitTimeUtc null, duration null), then completed stays newest first. Paginated via offset/postsPerPage (default 25, max 99); the response's data.pagination carries maxPages and totalCount.

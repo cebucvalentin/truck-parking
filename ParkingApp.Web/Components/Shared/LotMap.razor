@@ -1,0 +1,205 @@
+@inject NavigationManager Nav
+
+<div class="lot-wrap">
+    <div class="lot-map-stage" style="aspect-ratio:@VbH/@VbW">
+        <svg class="lot-svg" viewBox="0 0 @VbW @VbH"
+             xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Parking lot map">
+            <defs>
+                @* Faint speckle so the asphalt reads as a surface, not flat fill *@
+                <pattern id="asphalt" width="28" height="28" patternUnits="userSpaceOnUse">
+                    <circle cx="6" cy="9" r="1" fill="#ffffff" opacity="0.04" />
+                    <circle cx="19" cy="22" r="1.2" fill="#ffffff" opacity="0.03" />
+                    <circle cx="23" cy="5" r="0.9" fill="#000000" opacity="0.3" />
+                    <circle cx="12" cy="18" r="0.7" fill="#ffffff" opacity="0.03" />
+                </pattern>
+            </defs>
+
+            <rect x="0" y="0" width="@VbW" height="@VbH" rx="10" fill="#1d2228" />
+            <rect x="0" y="0" width="@VbW" height="@VbH" rx="10" fill="url(#asphalt)" />
+
+            @* Driving lane strip, slightly lighter than the surrounding asphalt *@
+            <rect x="@(Margin + BayW)" y="@Margin" width="@LaneW" height="@(VbH - Margin * 2)" rx="4" fill="#272d35" />
+
+            @* Dashed center line of the vertical driving lane *@
+            <line x1="@LaneCenterX" y1="@Margin" x2="@LaneCenterX" y2="@(VbH - Margin)"
+                  stroke="#ffffff" stroke-opacity="0.45" stroke-width="3" stroke-dasharray="18 12" />
+
+            @* Plant building behind the right column (decorative) *@
+            <g pointer-events="none">
+                <rect x="@BuildingX" y="@Margin" width="@BuildingW" height="@(VbH - Margin * 2)"
+                      rx="6" fill="#3f474f" stroke="#ffffff" stroke-opacity="0.25" stroke-width="2" />
+                @SvgText(BuildingX + BuildingW / 2.0, VbH / 2.0 - 4, "Main",
+                    "text-anchor=\"middle\" font-size=\"16\" font-weight=\"700\" fill=\"#dde3e8\" fill-opacity=\"0.85\"")
+                @SvgText(BuildingX + BuildingW / 2.0, VbH / 2.0 + 16, "building",
+                    "text-anchor=\"middle\" font-size=\"13\" fill=\"#dde3e8\" fill-opacity=\"0.6\"")
+            </g>
+
+            @for (var i = 0; i < Lot.Spots.Count; i++)
+            {
+                var spot = Lot.Spots[i];
+                var leftCol = i < Rows;
+                var row = leftCol ? i : i - Rows;
+                var x = leftCol ? LeftColX : RightColX;
+                var y = Margin + row * (BayH + SpotGap);
+                var clickable = IsClickable(spot);
+
+                // Bay boundary: three painted sides, open toward the lane
+                var boundary = leftCol
+                    ? $"M {x + BayW} {y} L {x} {y} L {x} {y + BayH} L {x + BayW} {y + BayH}"
+                    : $"M {x} {y} L {x + BayW} {y} L {x + BayW} {y + BayH} L {x} {y + BayH}";
+
+                <g class="@(clickable ? "spot spot-clickable" : "spot")"
+                   @onmouseover="() => ShowTooltip(spot, x, y)"
+                   @onmouseout="HideTooltip"
+                   @onclick="() => OnSpotClick(spot)">
+
+                    <rect x="@(x + 2)" y="@(y + 2)" width="@(BayW - 4)" height="@(BayH - 4)"
+                          fill="@FillColor(spot)"
+                          fill-opacity="@(spot.IsOccupied ? "0.16" : "0.10")" />
+                    <path d="@boundary" fill="none" stroke="#ffffff"
+                          stroke-opacity="0.8" stroke-width="2.5" />
+
+                    @if (spot.IsOccupied)
+                    {
+                        var trailerX = leftCol ? x + 20 : x + 36;
+                        var cabX = leftCol ? x + 80 : x + 14;
+
+                        @* Truck: trailer + cab facing the lane *@
+                        <rect x="@trailerX" y="@(y + 10)" width="56" height="@(BayH - 20)" rx="4" fill="#dde3e8" />
+                        <rect x="@cabX" y="@(y + 14)" width="18" height="@(BayH - 28)" rx="4" fill="#54626f" />
+                        @SvgText(trailerX + 28, y + BayH / 2.0 + 3.5, spot.Plate!,
+                            "text-anchor=\"middle\" font-family=\"Consolas, monospace\" font-size=\"10\" font-weight=\"700\" fill=\"#212529\"")
+
+                        @* Small spot-number badge at the closed end *@
+                        <circle cx="@(leftCol ? x + 13 : x + BayW - 13)" cy="@(y + 12)" r="8.5"
+                                fill="#1c2733" stroke="#ffffff" stroke-opacity="0.7" stroke-width="1" />
+                        @SvgText(leftCol ? x + 13 : x + BayW - 13, y + 15.5, spot.Number.ToString(),
+                            "text-anchor=\"middle\" font-size=\"9\" font-weight=\"700\" fill=\"#ffffff\"")
+                    }
+                    else
+                    {
+                        @* Painted spot number on the empty asphalt *@
+                        @SvgText(x + BayW / 2.0, y + BayH / 2.0 + 9, spot.Number.ToString(),
+                            "text-anchor=\"middle\" font-size=\"26\" font-weight=\"700\" fill=\"#ffffff\" fill-opacity=\"0.5\"")
+                    }
+
+                    @if (Mode == LotMapMode.Select && SelectedSpot == spot.Number)
+                    {
+                        <rect x="@(x + 2)" y="@(y + 2)" width="@(BayW - 4)" height="@(BayH - 4)"
+                              fill="none" stroke="#4d9dff" stroke-width="3" rx="3" pointer-events="none" />
+                    }
+                </g>
+            }
+        </svg>
+
+        @if (_hover is not null)
+        {
+            <div class="lot-tooltip" style="left:@Pct(_hover.LeftPct); top:@Pct(_hover.TopPct)">
+                <div class="tt-title">Spot @_hover.Spot.Number</div>
+                @if (_hover.Spot.IsOccupied)
+                {
+                    <div class="tt-plate">@_hover.Spot.Plate</div>
+                    <div class="tt-line">@_hover.Spot.Country</div>
+                    <div class="tt-line">In since @TimeFormat.Local(_hover.Spot.EntryTimeUtc!.Value)</div>
+                    <div class="tt-line">@TimeFormat.Duration(DateTime.UtcNow - _hover.Spot.EntryTimeUtc!.Value) so far</div>
+                }
+                else
+                {
+                    <div class="tt-line">Free</div>
+                }
+            </div>
+        }
+    </div>
+
+    <div class="lot-legend">
+        <span><i class="swatch swatch-free"></i> free</span>
+        <span><i class="swatch swatch-occupied"></i> occupied</span>
+    </div>
+</div>
+
+@code {
+    public enum LotMapMode { View, Select }
+
+    [Parameter, EditorRequired]
+    public LotStateDTO Lot { get; set; } = null!;
+
+    [Parameter]
+    public LotMapMode Mode { get; set; } = LotMapMode.View;
+
+    [Parameter]
+    public int? SelectedSpot { get; set; }
+
+    [Parameter]
+    public EventCallback<int> OnSpotSelected { get; set; }
+
+    private TooltipState? _hover;
+
+    // Lot drawing layout (SVG viewBox units). Bays are horizontal: trucks
+    // park sideways, nose toward the vertical lane between the two columns.
+    private const int BayW = 112;
+    private const int BayH = 64;
+    private const int SpotGap = 14;
+    private const int LaneW = 84;
+    private const int Margin = 16;
+    private const int BuildingGap = 16;
+    private const int BuildingW = 140;
+
+    private int Rows => Math.Max(1, (int)Math.Ceiling(Lot.Spots.Count / 2.0));
+    private int LeftColX => Margin;
+    private int RightColX => Margin + BayW + LaneW;
+    private int BuildingX => RightColX + BayW + BuildingGap;
+    private int LaneCenterX => Margin + BayW + LaneW / 2;
+    private int VbW => BuildingX + BuildingW + Margin;
+    private int VbH => Margin * 2 + Rows * BayH + (Rows - 1) * SpotGap;
+
+    private sealed record TooltipState(SpotDTO Spot, double LeftPct, double TopPct);
+
+    // Razor reserves the <text> tag, so SVG text elements are emitted as raw markup.
+    // The whole SVG is displayed rotated 90deg (see .lot-svg), so each text element
+    // is counter-rotated -90deg around its own anchor to stay upright on screen.
+    private static MarkupString SvgText(double x, double y, string content, string attributes) =>
+        (MarkupString)string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            $"<text x=\"{x}\" y=\"{y}\" transform=\"rotate(-90 {x} {y})\" {attributes}>{System.Net.WebUtility.HtmlEncode(content)}</text>");
+
+    private static string Pct(double value) =>
+        string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{value:0.##}%");
+
+    private bool IsClickable(SpotDTO spot) =>
+        Mode == LotMapMode.Select ? !spot.IsOccupied : spot.IsOccupied;
+
+    private string FillColor(SpotDTO spot)
+    {
+        if (Mode == LotMapMode.Select && SelectedSpot == spot.Number)
+        {
+            return "#4d9dff";
+        }
+        return spot.IsOccupied ? "#e05252" : "#37c26e";
+    }
+
+    // The SVG is displayed rotated 90deg (see .lot-svg), so the bay's anchor
+    // point (top-center, in unrotated viewBox space) is remapped through that
+    // same rotation: viewBox y becomes the rotated frame's left%, and viewBox
+    // x becomes the rotated frame's top%.
+    private void ShowTooltip(SpotDTO spot, int x, int y) =>
+        _hover = new TooltipState(spot, (1 - (double)y / VbH) * 100, (x + BayW / 2.0) / VbW * 100);
+
+    private void HideTooltip() => _hover = null;
+
+    private async Task OnSpotClick(SpotDTO spot)
+    {
+        if (Mode == LotMapMode.View)
+        {
+            if (spot.IsOccupied)
+            {
+                Nav.NavigateTo($"/history?plate={Uri.EscapeDataString(spot.Plate!)}");
+            }
+            return;
+        }
+
+        // Select mode: only free spots are chooseable
+        if (!spot.IsOccupied)
+        {
+            await OnSpotSelected.InvokeAsync(spot.Number);
+        }
+    }
+}

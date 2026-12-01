@@ -1,0 +1,4 @@
+name: Local
+variables:
+  - name: parkingApiUrl
+    value: http://localhost:5001

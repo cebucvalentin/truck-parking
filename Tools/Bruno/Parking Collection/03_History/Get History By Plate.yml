@@ -1,0 +1,25 @@
+info:
+  name: Get History By Plate
+  type: http
+  seq: 2
+
+http:
+  method: GET
+  url: "{{parkingApiUrl}}/History?plate={{plate}}&offset=0&postsPerPage=25"
+  auth: inherit
+
+runtime:
+  scripts:
+    - type: after-response
+      code: |-
+        test("Status code is 200", function () {
+            expect(res.getStatus()).to.equal(200);
+        });
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+
+docs: Returns parking sessions filtered by plate (partial match, normalized to uppercase without spaces/dashes).

@@ -1,0 +1,233 @@
+@page "/history"
+@rendermode InteractiveServer
+@implements IDisposable
+@inject ParkingApiClient Api
+@inject LotNotifier Notifier
+@inject IConfiguration Configuration
+
+<PageTitle>Parking — History</PageTitle>
+
+<h1>History</h1>
+<p class="hint">Live view — trucks currently inside are listed first and update automatically.</p>
+
+<div class="entry-form">
+    <input @bind="_filter" @bind:event="oninput" @onkeydown="OnKeyDown" placeholder="Filter by plate…" />
+    <button class="btn" @onclick="SearchAsync">Search</button>
+</div>
+
+<div class="entry-form">
+    <label>
+        From
+        <input type="date" @bind="_exportFrom" />
+    </label>
+    <label>
+        To
+        <input type="date" @bind="_exportTo" />
+    </label>
+    <a class="btn" href="@ExportUrl()" target="_blank">Download CSV</a>
+</div>
+
+@if (_error is null && _page?.Summary is { } summary)
+{
+    <p class="hint summary-line">
+        <strong>@summary.Plate</strong>
+        · @summary.SessionCount stay@(summary.SessionCount == 1 ? "" : "s")
+        · @TimeFormat.Duration(TotalSummaryDuration(summary)) total
+    </p>
+}
+
+@if (_error is not null)
+{
+    <div class="alert error">@_error</div>
+}
+else if (_page is null)
+{
+    <p>Loading…</p>
+}
+else if (_page.Items.Count == 0)
+{
+    <p>No truck activity@(string.IsNullOrWhiteSpace(_filter) ? "" : " for this plate") yet.</p>
+}
+else
+{
+    <div class="table-scroll">
+    <table class="history-table">
+        <thead>
+            <tr>
+                <th>Plate</th>
+                <th>Spot</th>
+                <th>Country</th>
+                <th>Status</th>
+                <th>Entered</th>
+                <th>Left</th>
+                <th>Stayed</th>
+            </tr>
+        </thead>
+        <tbody>
+            @foreach (var row in _page.Items)
+            {
+                <tr>
+                    <td class="plate">@row.Plate</td>
+                    <td>S@(row.SpotNumber)</td>
+                    <td>@row.Country</td>
+                    <td>
+                        @if (row.ExitTimeUtc is null)
+                        {
+                            <span class="badge badge-inside">Inside</span>
+                        }
+                        else
+                        {
+                            <span class="badge badge-left">Left</span>
+                        }
+                    </td>
+                    <td>@TimeFormat.Local(row.EntryTimeUtc)</td>
+                    <td>@(row.ExitTimeUtc is null ? "—" : TimeFormat.Local(row.ExitTimeUtc.Value))</td>
+                    <td>
+                        @if (row.ExitTimeUtc is null)
+                        {
+                            <text>@TimeFormat.Duration(DateTime.UtcNow - row.EntryTimeUtc) so far</text>
+                        }
+                        else
+                        {
+                            @TimeFormat.Duration(row.Duration!.Value)
+                        }
+                    </td>
+                </tr>
+            }
+        </tbody>
+    </table>
+    </div>
+
+    <div class="pager">
+        <button class="btn" @onclick="PrevPageAsync" disabled="@(_pageIndex == 0)">‹ Newer</button>
+        <span class="pager-info">Page @(_pageIndex + 1) of @Math.Max(1, _page.Pagination.MaxPages)
+            · @_page.Pagination.TotalCount stays</span>
+        <button class="btn" @onclick="NextPageAsync" disabled="@(_pageIndex + 1 >= _page.Pagination.MaxPages)">Older ›</button>
+    </div>
+}
+
+@code {
+    private const int PageSize = 25;
+
+    private HistoryPageDTO? _page;
+    private int _pageIndex;
+    private string _filter = "";
+    private string? _error;
+    private Timer? _tickTimer;
+    private string? _appliedPlateParam;
+    private DateTime? _exportFrom;
+    private DateTime? _exportTo;
+
+    [SupplyParameterFromQuery(Name = "plate")]
+    public string? Plate { get; set; }
+
+    private string ExportUrl()
+    {
+        var baseUrl = (Configuration["Api:BaseUrl"] ?? "http://localhost:5001").TrimEnd('/');
+        var url = $"{baseUrl}/History/export";
+        var query = new List<string>();
+
+        if (!string.IsNullOrWhiteSpace(_filter))
+        {
+            query.Add($"plate={Uri.EscapeDataString(_filter)}");
+        }
+        if (_exportFrom is { } from)
+        {
+            query.Add($"from={Uri.EscapeDataString(from.ToString("yyyy-MM-dd"))}");
+        }
+        if (_exportTo is { } to)
+        {
+            // Include the entire end day.
+            query.Add($"to={Uri.EscapeDataString(to.AddDays(1).AddTicks(-1).ToString("O"))}");
+        }
+
+        return query.Count > 0 ? $"{url}?{string.Join('&', query)}" : url;
+    }
+
+    private static TimeSpan TotalSummaryDuration(HistorySummaryDTO summary) =>
+        summary.CompletedDuration + (summary.OpenSessionEntryTimeUtc is { } entered
+            ? DateTime.UtcNow - entered
+            : TimeSpan.Zero);
+
+    protected override async Task OnInitializedAsync()
+    {
+        Notifier.Changed += OnLotChanged;
+        // Keep the "so far" durations of trucks still inside ticking even
+        // when no entry/exit events arrive.
+        _tickTimer = new Timer(_ => InvokeAsync(StateHasChanged), null,
+            TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30));
+        if (!string.IsNullOrWhiteSpace(Plate))
+        {
+            _filter = Plate;
+            _appliedPlateParam = Plate;
+        }
+        await LoadAsync();
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        // Seed the filter again if the query string changes while the page is mounted
+        if (!string.IsNullOrWhiteSpace(Plate) && Plate != _appliedPlateParam && _page is not null)
+        {
+            _appliedPlateParam = Plate;
+            _filter = Plate;
+            _pageIndex = 0;
+            await LoadAsync();
+        }
+    }
+
+    private void OnLotChanged() =>
+        _ = InvokeAsync(async () =>
+        {
+            await LoadAsync();
+            StateHasChanged();
+        });
+
+    private Task OnKeyDown(KeyboardEventArgs e) =>
+        e.Key == "Enter" ? SearchAsync() : Task.CompletedTask;
+
+    private Task SearchAsync()
+    {
+        _pageIndex = 0;
+        return LoadAsync();
+    }
+
+    private Task PrevPageAsync()
+    {
+        _pageIndex = Math.Max(0, _pageIndex - 1);
+        return LoadAsync();
+    }
+
+    private Task NextPageAsync()
+    {
+        _pageIndex++;
+        return LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        try
+        {
+            _page = await Api.GetHistoryAsync(_filter, _pageIndex * PageSize, PageSize);
+
+            // If deletions/exits shrank the data below the current page, snap back
+            if (_page is not null && _page.Items.Count == 0 && _pageIndex > 0)
+            {
+                _pageIndex = Math.Max(0, _page.Pagination.MaxPages - 1);
+                _page = await Api.GetHistoryAsync(_filter, _pageIndex * PageSize, PageSize);
+            }
+
+            _error = null;
+        }
+        catch (Exception)
+        {
+            _error = "Cannot reach the parking API. Is the backend running on port 5001?";
+        }
+    }
+
+    public void Dispose()
+    {
+        Notifier.Changed -= OnLotChanged;
+        _tickTimer?.Dispose();
+    }
+}
